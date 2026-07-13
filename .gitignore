@@ -1,0 +1,12 @@
+# Live credentials and environment-specific config — never commit
+config.env
+schema.env
+
+# Generated from the user's own environment (contains bucket/ARN/table specifics)
+schema.d/
+sql/
+
+# Local data / scratch
+*.csv
+essential_schema.sql
+.DS_Store

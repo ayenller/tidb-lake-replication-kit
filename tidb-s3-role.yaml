@@ -1,0 +1,66 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'CloudFormation template to provision cross-account IAM Role for TiDB Lake data integration'
+
+Parameters:
+  S3BucketName:
+    Type: String
+    Description: 'The name of your S3 bucket (e.g., my-tidb-datalake-bucket)'
+
+  TiDBPrincipalRoleArn:
+    Type: String
+    Description: >-
+      The TiDB Lake principal. Either the exact IAM role ARN provided by
+      PingCAP, or the account-root form (arn:aws:iam::<lake-account>:root)
+      discovered via the AccessDenied probe - access is then narrowed by
+      the ExternalId condition.
+    AllowedPattern: '^arn:aws:iam::\d{12}:(root|role/.+)$'
+    ConstraintDescription: 'Must be a valid IAM role ARN or account-root ARN.'
+
+  TiDBExternalId:
+    Type: String
+    Description: 'The unique External ID generated/provided by your TiDB Console setup'
+
+Resources:
+  TiDBLakeCrossAccountRole:
+    Type: 'AWS::IAM::Role'
+    Properties:
+      RoleName: !Sub 'tidb-lake-integration-role-${AWS::Region}'
+      Description: 'Cross-account IAM role for TiDB Lake S3 access'
+
+      # Trust Relationship configuration
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Ref TiDBPrincipalRoleArn
+            Action: 'sts:AssumeRole'
+            Condition:
+              StringEquals:
+                'sts:ExternalId': !Ref TiDBExternalId
+
+      # S3 Read/Write & Bucket-level Permissions Policies
+      Policies:
+        - PolicyName: TiDBS3AccessPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ReadWriteActions
+                Effect: Allow
+                Action:
+                  - 's3:PutObject'
+                  - 's3:GetObject'
+                  - 's3:GetObjectVersion'
+                  - 's3:DeleteObject'
+                Resource: !Sub 'arn:aws:s3:::${S3BucketName}/*'
+              - Sid: BucketLevelActions
+                Effect: Allow
+                Action:
+                  - 's3:ListBucket'
+                  - 's3:GetBucketLocation'
+                Resource: !Sub 'arn:aws:s3:::${S3BucketName}'
+
+Outputs:
+  RoleARN:
+    Description: 'The ARN of the newly created cross-account role to provide back to TiDB Setup'
+    Value: !GetAtt TiDBLakeCrossAccountRole.Arn
