@@ -3,6 +3,11 @@
 One line per concern; see MANUAL.md for details. Run the steps in order
 and check the expected result before moving on.
 
+### Step C — Create your configuration
+**Why:** every later command reads its values (bucket, tables, client command lines) from `config.env`.
+**Command:** `cp config.env.template config.env`, then fill in the placeholders (the two `TIDB_*` trust values can wait until Step 0).
+**Expected:** `bash -c 'source config.env; printf "%s\n" "${SRC_TABLES[@]}"'` prints one clean table name per line.
+
 ### Step P — Prerequisites check
 **Why:** the kit assumes an S3 bucket, a running TiCDC changefeed (Canal-JSON, covering every table), and working clients — verify before touching anything.
 **Command:** `aws sts get-caller-identity` · `aws s3 ls s3://<bucket>/<prefix>/metadata` · `SELECT 1` through both `SRC_SQL_CLIENT` and `SQL_CLIENT`.

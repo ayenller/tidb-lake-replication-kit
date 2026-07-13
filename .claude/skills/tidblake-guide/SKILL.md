@@ -64,6 +64,19 @@ Before Step 1, do this yourself (read-only):
 For each step below, deliver: purpose → command → expected result →
 common failure. Wait for output between steps.
 
+### Step C — Create the configuration
+
+Purpose: everything that follows reads its values from `config.env` — the
+customer journey starts here, not at the prerequisites check. If
+`config.env` is missing, the user runs `cp config.env.template config.env`
+and fills the placeholders (walk through each one with them; the two
+`TIDB_*` trust values may stay placeholders until Step 0). Expected: the
+file parses and
+`bash -c 'source config.env; printf "%s\n" "${SRC_TABLES[@]}"'` prints one
+clean table name per line (catches the classic stray-comma-in-bash-array
+mistake). If `config.env` already exists and parses, state that Step C is
+done and move on.
+
 ### Step P — Prerequisites check (read-only)
 
 Purpose: confirm the environment the kit does NOT create: S3 bucket, a

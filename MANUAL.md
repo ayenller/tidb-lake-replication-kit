@@ -91,6 +91,32 @@ Each step below states **why it exists**, the **command to run** (if any),
 and the **expected result** — do not move on to the next step until the
 result matches.
 
+### Step C — Create your configuration
+
+**Why:** every command that follows reads its values — bucket, tables,
+client command lines — from `config.env`; nothing works before it exists.
+
+**Command:**
+
+```sh
+cp config.env.template config.env
+```
+
+Then edit `config.env` and fill in everything you already know (see §2 for
+the full variable reference): `AWS_REGION` / `S3_BUCKET` / `S3_PREFIX`,
+`SRC_SCHEMA` + `SRC_TABLES`, `SRC_SQL_CLIENT`, `LAKE_DATABASE` /
+`LAKE_WAREHOUSE` / `LOAD_SCHEDULE`, `SQL_CLIENT`, and optionally the
+`SNAPSHOT_*` block. The two `TIDB_*` trust values may stay as placeholders
+until Step 0 if TiDB hasn't provided them yet.
+
+**Expected result:** the file parses as bash and your table list comes back
+clean — one table name per line, no stray characters (bash arrays are
+whitespace-separated; a comma would become part of the name):
+
+```sh
+bash -c 'source config.env; printf "%s\n" "${SRC_TABLES[@]}"'
+```
+
 ### Step P — Prerequisites check
 
 **Why:** confirm the environment the kit does *not* create (see §1) before
