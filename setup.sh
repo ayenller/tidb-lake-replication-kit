@@ -7,6 +7,8 @@
 # schemas live in schema.d/<table>.env, written by "./setup.sh schema".
 #
 # Usage:
+#   ./setup.sh check     Step C: validate config.env - leftover placeholders,
+#                        empty required values, table-array syntax
 #   ./setup.sh probe     Step 0 (no console needed): discover the TiDB Lake
 #                        principal via a deliberate STS AccessDenied, and
 #                        self-generate the External ID
@@ -71,6 +73,87 @@ load_table_schema() {
   TARGET_COLUMNS=() ; EXTRACT_COLUMNS=() ; PRIMARY_KEYS=()
   # shellcheck disable=SC1090
   source "$f"
+}
+
+# ---------------------------------------------------------------------
+# Step C: validate config.env before anything else runs.
+# ---------------------------------------------------------------------
+cmd_check() {
+  local fail=0
+  ok()   { printf '  \033[1;32mOK\033[0m   %s\n' "$*"; }
+  warn() { printf '  \033[1;33mWARN\033[0m %s\n' "$*"; }
+  bad()  { printf '  \033[1;31mFAIL\033[0m %s\n' "$*"; fail=1; }
+
+  log "Checking config.env"
+
+  # Required scalars: non-empty and no <PLACEHOLDER> left
+  local var val
+  for var in AWS_REGION STACK_NAME S3_BUCKET S3_PREFIX SRC_SCHEMA \
+             LAKE_DATABASE LAKE_WAREHOUSE LOAD_SCHEDULE CONNECTION_NAME; do
+    val="${!var:-}"
+    if [[ -z "$val" ]]; then
+      bad "$var is empty"
+    elif [[ "$val" == *"<"* || "$val" == *YOUR_ACTUAL* ]]; then
+      bad "$var still holds a placeholder: $val"
+    else
+      ok "$var = $val"
+    fi
+  done
+
+  # Table array: non-empty, each name a clean identifier (catches the
+  # classic stray comma - bash arrays are whitespace-separated)
+  if [[ ${#SRC_TABLES[@]} -eq 0 ]]; then
+    bad "SRC_TABLES is empty"
+  else
+    local t tables_ok=1
+    for t in "${SRC_TABLES[@]}"; do
+      if [[ ! "$t" =~ ^[A-Za-z0-9_]+$ ]]; then
+        bad "SRC_TABLES entry '$t' is not a clean table name (commas/quotes/spaces?)"
+        tables_ok=0
+      fi
+    done
+    if [[ $tables_ok -eq 1 ]]; then
+      ok "SRC_TABLES: ${#SRC_TABLES[@]} table(s): ${SRC_TABLES[*]}"
+    fi
+  fi
+
+  # Trust values: allowed to be placeholders until Step 0
+  for var in TIDB_PRINCIPAL_ROLE_ARN TIDB_EXTERNAL_ID; do
+    val="${!var:-}"
+    if [[ -z "$val" || "$val" == *"<"* || "$val" == *PROVIDED_BY_TIDB* || "$val" == *YOUR_EXTERNAL_ID* ]]; then
+      warn "$var not filled yet - required by Step 0 (TiDB provides it; './setup.sh probe' is the fallback)"
+    else
+      ok "$var is set"
+    fi
+  done
+
+  # Optional clients / snapshot: warn about the consequences of leaving them empty
+  if [[ -z "${SRC_SQL_CLIENT:-}" ]]; then
+    warn "SRC_SQL_CLIENT empty - './setup.sh schema' unavailable; hand-write schema.d/<table>.env"
+  else
+    ok "SRC_SQL_CLIENT is set"
+  fi
+  if [[ -z "${SQL_CLIENT:-}" ]]; then
+    warn "SQL_CLIENT empty - generated SQL must be run manually against the Lake"
+  else
+    ok "SQL_CLIENT is set"
+  fi
+  if [[ -n "${SNAPSHOT_S3_URI:-}" ]]; then
+    if [[ "$SNAPSHOT_S3_URI" == *"<"* ]]; then
+      bad "SNAPSHOT_S3_URI still holds a placeholder: $SNAPSHOT_S3_URI"
+    elif [[ -z "${SNAPSHOT_ACCESS_KEY_ID:-}" ]]; then
+      ok "snapshot enabled (${SNAPSHOT_S3_URI}, ${SNAPSHOT_FILE_TYPE:-?}); no keys -> reuses the role-based connection, so run it after 'apply'"
+    else
+      ok "snapshot enabled (${SNAPSHOT_S3_URI}, ${SNAPSHOT_FILE_TYPE:-?}) with access keys"
+    fi
+  else
+    ok "snapshot disabled (SNAPSHOT_S3_URI empty) - incremental only"
+  fi
+
+  if [[ $fail -ne 0 ]]; then
+    die "fix the FAIL items above, then rerun './setup.sh check'"
+  fi
+  log "config.env looks good. Next: ./setup.sh probe (if Step 0 values missing) or ./setup.sh iam"
 }
 
 # ---------------------------------------------------------------------
@@ -582,6 +665,7 @@ cmd_all() {
 }
 
 case "${1:-}" in
+  check)    cmd_check ;;
   probe)    cmd_probe ;;
   iam)      cmd_iam ;;
   schema)   cmd_schema ;;
@@ -593,7 +677,7 @@ case "${1:-}" in
   status)   cmd_status ;;
   all)      cmd_all ;;
   *)
-    sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
     ;;
 esac

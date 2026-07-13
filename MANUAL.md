@@ -109,13 +109,17 @@ the full variable reference): `AWS_REGION` / `S3_BUCKET` / `S3_PREFIX`,
 `SNAPSHOT_*` block. The two `TIDB_*` trust values may stay as placeholders
 until Step 0 if TiDB hasn't provided them yet.
 
-**Expected result:** the file parses as bash and your table list comes back
-clean — one table name per line, no stray characters (bash arrays are
-whitespace-separated; a comma would become part of the name):
+**Expected result:** the built-in validator passes:
 
 ```sh
-bash -c 'source config.env; printf "%s\n" "${SRC_TABLES[@]}"'
+./setup.sh check
 ```
+
+Every line `OK` (green) and exit code 0. `FAIL` lines pinpoint leftover
+placeholders, empty required values, or malformed `SRC_TABLES` entries
+(bash arrays are whitespace-separated — a stray comma becomes part of the
+table name). `WARN` lines are allowed: the two `TIDB_*` trust values may
+stay unfilled until Step 0.
 
 ### Step P — Prerequisites check
 
@@ -426,6 +430,6 @@ Client/connection notes:
 | `config.env` | All parameters (AWS, source tables, upstream/Lake clients) |
 | `schema.d/<table>.env` | Auto-generated per-table schema arrays (from `./setup.sh schema`) |
 | `tidb-s3-role.yaml` | CloudFormation template for the cross-account IAM role |
-| `setup.sh` | Driver: `probe / iam / schema / gen / apply / snapshot / start / stop / status / all` |
+| `setup.sh` | Driver: `check / probe / iam / schema / gen / apply / snapshot / start / stop / status / all` |
 | `sql/` | Generated SQL (setup, start, stop, status, teardown) |
 | `sql/init/<table>.sql` | Per-table full initialization: create database + target table + `COPY INTO` the dump |

@@ -71,11 +71,10 @@ customer journey starts here, not at the prerequisites check. If
 `config.env` is missing, the user runs `cp config.env.template config.env`
 and fills the placeholders (walk through each one with them; the two
 `TIDB_*` trust values may stay placeholders until Step 0). Expected: the
-file parses and
-`bash -c 'source config.env; printf "%s\n" "${SRC_TABLES[@]}"'` prints one
-clean table name per line (catches the classic stray-comma-in-bash-array
-mistake). If `config.env` already exists and parses, state that Step C is
-done and move on.
+user runs `./setup.sh check` and every line is `OK` (exit 0); `WARN` on
+the `TIDB_*` values is acceptable at this stage, `FAIL` lines (leftover
+placeholders, empty required values, malformed `SRC_TABLES` entries) must
+be fixed and re-checked before moving on.
 
 ### Step P — Prerequisites check (read-only)
 

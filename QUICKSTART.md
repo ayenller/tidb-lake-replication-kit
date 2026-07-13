@@ -5,8 +5,8 @@ and check the expected result before moving on.
 
 ### Step C — Create your configuration
 **Why:** every later command reads its values (bucket, tables, client command lines) from `config.env`.
-**Command:** `cp config.env.template config.env`, then fill in the placeholders (the two `TIDB_*` trust values can wait until Step 0).
-**Expected:** `bash -c 'source config.env; printf "%s\n" "${SRC_TABLES[@]}"'` prints one clean table name per line.
+**Command:** `cp config.env.template config.env`, fill in the placeholders (the two `TIDB_*` trust values can wait until Step 0), then `./setup.sh check`.
+**Expected:** every check line `OK`; `WARN` on the `TIDB_*` values is fine at this point.
 
 ### Step P — Prerequisites check
 **Why:** the kit assumes an S3 bucket, a running TiCDC changefeed (Canal-JSON, covering every table), and working clients — verify before touching anything.
