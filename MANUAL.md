@@ -86,7 +86,8 @@ hand-write one only if the upstream is unreachable.
 
 ## 3. Setup — the complete flow
 
-Run the steps in order (or `./setup.sh all` for everything after `probe`).
+Run the steps in order (`./setup.sh all` runs Steps 1–6 in one go once
+Steps C/P/0 are done).
 Each step below states **why it exists**, the **command to run** (if any),
 and the **expected result** — do not move on to the next step until the
 result matches.

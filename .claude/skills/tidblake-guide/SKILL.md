@@ -84,15 +84,17 @@ credentials, lakesql, and a working upstream MySQL client.
 
 ```
 aws sts get-caller-identity
-aws s3 ls s3://<S3_BUCKET>/<S3_PREFIX>/ --recursive | head
-<SRC_SQL_CLIENT> -e "SELECT 1;"        # upstream reachability
+aws s3 ls s3://<S3_BUCKET>/<S3_PREFIX>/metadata
+aws s3 ls s3://<S3_BUCKET>/<S3_PREFIX>/<SRC_SCHEMA>/
+bash -c 'source config.env; echo "SELECT 1;" | eval "$SRC_SQL_CLIENT"'
+bash -c 'source config.env; echo "SELECT 1;" | eval "$SQL_CLIENT"'
 ```
 
-Expected: an account ARN; a `<S3_PREFIX>/metadata` object with a **recent
-timestamp** (a stale timestamp means the changefeed has stalled — fix in
-the TiDB Cloud console before continuing); `1` from the upstream.
-Client version notes (mysql 8.0/5.7 OK, 9.0 needs caching_sha2_password)
-are in MANUAL.md §1.
+Expected: an account ARN; a `metadata` object with a **recent timestamp**
+(a stale timestamp means the changefeed has stalled — fix in the TiDB
+Cloud console before continuing); one directory per table in `SRC_TABLES`;
+and `1` from each client. Client version notes (mysql 8.0/5.7 OK, 9.0
+needs caching_sha2_password) are in MANUAL.md §1.
 
 ### Step 0 — Lake credentials (no command)
 
@@ -124,30 +126,35 @@ the source table.
 
 Purpose: generate all SQL into `sql/` — inspectable before anything
 touches the Lake. Expected: file list including `01_setup.sql`; if
-`SNAPSHOT_S3_URI` is set, also `05_snapshot.sql`. Encourage the user to
-open `sql/01_setup.sql` and check: one shared connection, then per table a
-stage / raw table / **target table named exactly like the source** /
-stream / two tasks.
+`SNAPSHOT_S3_URI` is set, also one `sql/init/<table>.sql` per table.
+Encourage the user to open `sql/01_setup.sql` and check: the database and
+one shared connection first, then per table a stage / raw table /
+**target table named exactly like the source** / stream / two tasks.
 
 ### Step 4 — `./setup.sh apply`
 
-Purpose: create everything on the Lake. **This creates the target tables —
-a hard prerequisite for Step 5.** Tasks are created suspended; nothing
-runs yet. Expected: no errors; verify with `SHOW TASKS;` (all new tasks
-`Suspended`) and `SHOW TABLES FROM <LAKE_DATABASE>;`. Failure: "AFTER
-requires the parent suspended" → a leftover task pair from a previous run;
-go to teardown/cleanup.
+Purpose: create everything on the Lake — the database (`IF NOT EXISTS`),
+the shared S3 connection, and every per-table object. Tasks are created
+suspended; nothing runs yet. Expected: no errors; verify with
+`SHOW TASKS;` (all new tasks `Suspended`) and
+`SHOW TABLES FROM <LAKE_DATABASE>;`. Failure: "AFTER requires the parent
+suspended" → a leftover task pair from a previous run; go to
+teardown/cleanup.
 
 ### Step 5 — `./setup.sh snapshot` (only if SNAPSHOT_S3_URI is set)
 
-Purpose: one-time full import of pre-existing rows; the changefeed is
-incremental-only. Sequence the user must respect: export is done **by the
-customer**, per table, into `<SNAPSHOT_S3_URI>/<table>/`, taken **after**
-the changefeed is running; import runs **after apply, before start**.
-Expected: one COPY INTO result line per table with the loaded file count
-and 0 errors, then a row count equal to the exported rows. Overlap with
-the first CDC events is fine — the MERGE upserts by primary key. Rerun
-after a partial failure is safe (loaded files are skipped).
+Purpose: one-time full initialization of pre-existing rows; the changefeed
+is incremental-only. Export is done **by the customer**, per table, into
+`<SNAPSHOT_S3_URI>/<table>/`, taken **after** the changefeed is running.
+The command runs one self-contained `sql/init/<table>.sql` per table
+(CREATE DATABASE + CREATE TABLE + COPY INTO); individual files can also be
+run by hand for large tables. Always run it **before start**; when no
+access keys are configured it reuses the role-based connection created by
+`apply`, so keep the apply → snapshot order in that case. Expected: per
+table, a COPY INTO result with 0 errors, then an `init_rows_<table>` count
+equal to the exported rows. Overlap with the first CDC events is fine —
+the MERGE upserts by primary key. Rerun after a partial failure is safe
+(loaded files are skipped).
 
 ### Step 6 — `./setup.sh start`
 

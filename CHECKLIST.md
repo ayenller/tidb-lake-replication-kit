@@ -1,6 +1,6 @@
 # TiDB → S3 → TiDB Lake 复制：完整操作清单
 
-实测验证于 2026-07-12（`test.user` 表，端到端通过）。
+实测验证于 2026-07-13（多表配置 + 全量初始化，端到端通过）。
 
 ## 阶段 0：前置条件
 
@@ -12,8 +12,9 @@
       5.7 于 2026-07-13 复测可用（此前的 SNI 问题不再复现）；9.0 对默认账号仍失败（客户端已移除
       `mysql_native_password`），但把 TiDB 用户改为 `caching_sha2_password` 后可用（已实测））
 
-## 阶段 1：编辑 config.env
+## 阶段 1：创建并编辑 config.env
 
+- [ ] `cp config.env.template config.env`
 - [ ] `AWS_REGION` / `STACK_NAME` / `S3_BUCKET` / `S3_PREFIX`
 - [ ] `SRC_SCHEMA` / `SRC_TABLES`：上游库名 + 要复制的表名数组（changefeed 必须覆盖所有表）
 - [ ] `SRC_SQL_CLIENT`：上游 TiDB 的 mysql 命令（带 `-N -B`，供 schema 自动生成用）
@@ -21,8 +22,10 @@
 - [ ] 表结构不用手填：`./setup.sh schema` 自动生成 `schema.d/<表>.env`
 - [ ] `SQL_CLIENT`：`export LAKESQL_DSN='lake://user:pass@host:443/default?warehouse=default'; lakesql`
 - [ ] `TIDB_PRINCIPAL_ROLE_ARN` / `TIDB_EXTERNAL_ID`：
-  - 有 Console/support 渠道 → 直接填
-  - 没有 → 保留占位符，走阶段 2 的 probe
+  - TiDB 在你创建 Lake 后提供 → 直接填
+  - 没拿到 → 保留占位符，走阶段 2 的 probe
+- [ ] （可选）`SNAPSHOT_S3_URI` 等：需要全量初始化时填（每表一个子目录 `<URI>/<表>/`）
+- [ ] `./setup.sh check`：全部 OK（`TIDB_*` 未填时允许 WARN），有 FAIL 必须先修
 
 ## 阶段 2：探测 Lake 身份（无 Console 渠道时）
 
@@ -48,8 +51,8 @@
 ## 阶段 4：生成并应用 Lake 侧 SQL
 
 ```sh
-./setup.sh gen      # 生成 sql/01~99
-./setup.sh apply    # connection/stage/raw表/目标表/stream/两个task
+./setup.sh gen      # 生成 sql/01~99（开启快照时另生成 sql/init/<表>.sql）
+./setup.sh apply    # 建库 + 共享connection + 每表 stage/raw表/目标表/stream/双任务（任务挂起）
 ./setup.sh snapshot # （可选）全量初始化：逐表执行 sql/init/<表>.sql
                     # （建库 + 建表 + COPY INTO 客户导出的存量数据，可单表手工跑）
                     # start 之前执行；未配置密钥时复用 role-based connection，需在 apply 之后
@@ -57,7 +60,7 @@
 ```
 
 - [ ] 验证跨账号通道：`LIST @<stage>` 不报 AccessDenied（空结果正常）
-- [ ] `SHOW TASKS;` 两个任务均为 Started
+- [ ] `SHOW TASKS;` 每张表一对任务（load + merge）均为 Started
 
 ## 阶段 5：TiDB 侧创建 changefeed
 

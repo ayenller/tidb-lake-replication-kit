@@ -10,16 +10,25 @@ table, stream, and task pair; one shared S3 connection). Target tables carry
 the **same name and schema as the source tables**. Full English manual:
 [MANUAL.md](MANUAL.md).
 
-## Prerequisite
+## Prerequisites
 
-TiCDC changefeed already writes Canal-JSON to
-`s3://bucket/prefix/{schema}/{table}/{version}/CDCxxxxxx.json`.
+A TiCDC changefeed already writes Canal-JSON to
+`s3://bucket/prefix/{schema}/{table}/{version}/CDCxxxxxx.json` and covers
+every table you replicate. You also need the `aws` CLI, `lakesql`, and a
+MySQL client that can reach the upstream TiDB — full list in
+[MANUAL.md §1](MANUAL.md).
 
 ## Usage
 
-1. Edit `config.env` — bucket, prefix, PingCAP principal role ARN, external ID,
-   source schema/table, lake database/warehouse, column list, primary keys,
-   and (optionally) `SQL_CLIENT` for auto-execution.
+1. Create the config and validate it:
+
+   ```sh
+   cp config.env.template config.env   # then fill in the placeholders
+   ./setup.sh check                    # every line OK; WARN on TIDB_* allowed until probe/Step 0
+   ```
+
+   Tables to replicate go in the `SRC_TABLES` array; table schemas are
+   introspected automatically, nothing is hand-written.
 
 2. Run the steps:
 
@@ -27,10 +36,10 @@ TiCDC changefeed already writes Canal-JSON to
    ./setup.sh probe    # Step 0 (optional): discover principal / generate External ID
    ./setup.sh iam      # Step 1: deploy CloudFormation IAM role, saves ARN into config.env
    ./setup.sh schema   # Step 2: introspect source tables, auto-generate schema.d/<table>.env
-   ./setup.sh gen      # Steps 3–7: generate SQL into ./sql/
-   ./setup.sh apply    # run sql/01_setup.sql against TiDB Lake (creates the target table)
-   ./setup.sh snapshot # optional full init: per-table sql/init/<table>.sql (create db+table + COPY INTO dump)
-   ./setup.sh start    # resume tasks (merge first, then load)
+   ./setup.sh gen      # Step 3: generate SQL for all tables into ./sql/ (+ sql/init/ when snapshot is on)
+   ./setup.sh apply    # Step 4: create database, shared connection, and all per-table objects (tasks suspended)
+   ./setup.sh snapshot # Step 5 (optional): full init — per-table sql/init/<table>.sql (create db+table + COPY INTO dump)
+   ./setup.sh start    # Step 6: resume tasks (merge first, then load)
    ```
 
    or all at once: `./setup.sh all`
@@ -64,9 +73,11 @@ TiCDC changefeed already writes Canal-JSON to
 | `config.env` | All parameters (AWS, source tables, source/Lake clients) |
 | `schema.d/<table>.env` | Auto-generated per-table schema arrays (`./setup.sh schema`) |
 | `tidb-s3-role.yaml` | CloudFormation template for the cross-account IAM role |
-| `setup.sh` | Driver script: `probe / iam / schema / gen / apply / start / stop / status / all` |
+| `setup.sh` | Driver script: `check / probe / iam / schema / gen / apply / snapshot / start / stop / status / all` |
 | `sql/` | Generated SQL (setup, start, stop, status, teardown) |
+| `sql/init/<table>.sql` | Per-table full initialization: create database + target table + `COPY INTO` the dump |
 | `MANUAL.md` | Full English user manual |
+| `CHECKLIST.md` | Chinese step-by-step ops checklist |
 | `QUICKSTART.md` | One-page condensed flow (step / why / command / expected) |
 | `.claude/skills/tidblake-guide/` | Claude Code skill: guided step-by-step manual walkthrough (`/tidblake-guide`) |
 
