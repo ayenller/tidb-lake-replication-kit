@@ -1,112 +1,126 @@
-# TiDB → S3 → TiDB Lake 复制：完整操作清单
+# TiDB → S3 → TiDB Lake Replication: Complete Ops Checklist
 
-实测验证于 2026-07-13（多表配置 + 全量初始化，端到端通过）。
+Verified end-to-end on 2026-07-13 (multi-table config + full initialization).
 
-## 阶段 0：前置条件
+## Phase 0: Prerequisites
 
-- [ ] 本机已装 `aws` CLI，且凭证有效：`aws sts get-caller-identity` 能返回你的账号
-- [ ] 本机已装 `lakesql`（连 TiDB Lake 用）
-- [ ] 有一个 S3 桶（如 `my-cdc-bucket`），region 与 Lake 相同
-- [ ] 有 TiDB Lake 的连接 DSN（host / 用户 / 密码 / warehouse）
-- [ ] 上游 TiDB 集群可访问（TiDB Cloud 用 mysql-client **8.0 或 5.7** + `--ssl-mode=REQUIRED`；
-      5.7 于 2026-07-13 复测可用（此前的 SNI 问题不再复现）；9.0 对默认账号仍失败（客户端已移除
-      `mysql_native_password`），但把 TiDB 用户改为 `caching_sha2_password` 后可用（已实测））
+- [ ] `aws` CLI installed with valid credentials: `aws sts get-caller-identity` returns your account
+- [ ] `lakesql` installed (for connecting to TiDB Lake)
+- [ ] An S3 bucket (e.g. `my-cdc-bucket`) in the same region as the Lake
+- [ ] The TiDB Lake connection DSN (host / user / password / warehouse)
+- [ ] The upstream TiDB cluster is reachable (for TiDB Cloud use mysql-client **8.0 or 5.7**
+      with `--ssl-mode=REQUIRED`; 5.7 re-verified working on 2026-07-13 — the earlier SNI
+      failure no longer reproduces; 9.0 still fails against default accounts (the client
+      dropped `mysql_native_password`) but works once the TiDB user is switched to
+      `caching_sha2_password` — verified)
 
-## 阶段 1：创建并编辑 config.env
+## Phase 1: Create and edit config.env
 
 - [ ] `cp config.env.template config.env`
 - [ ] `AWS_REGION` / `STACK_NAME` / `S3_BUCKET` / `S3_PREFIX`
-- [ ] `SRC_SCHEMA` / `SRC_TABLES`：上游库名 + 要复制的表名数组（changefeed 必须覆盖所有表）
-- [ ] `SRC_SQL_CLIENT`：上游 TiDB 的 mysql 命令（带 `-N -B`，供 schema 自动生成用）
-- [ ] `LAKE_DATABASE` / `LAKE_WAREHOUSE` / `LOAD_SCHEDULE`（测试期建议 `1 MINUTE`）
-- [ ] 表结构不用手填：`./setup.sh schema` 自动生成 `schema.d/<表>.env`
-- [ ] `SQL_CLIENT`：`export LAKESQL_DSN='lake://user:pass@host:443/default?warehouse=default'; lakesql`
-- [ ] `TIDB_PRINCIPAL_ROLE_ARN` / `TIDB_EXTERNAL_ID`：
-  - TiDB 在你创建 Lake 后提供 → 直接填
-  - 没拿到 → 保留占位符，走阶段 2 的 probe
-- [ ] （可选）`SNAPSHOT_S3_URI` 等：需要全量初始化时填（每表一个子目录 `<URI>/<表>/`）
-- [ ] `./setup.sh check`：全部 OK（`TIDB_*` 未填时允许 WARN），有 FAIL 必须先修
+- [ ] `SRC_SCHEMA` / `SRC_TABLES`: upstream database + the array of tables to replicate
+      (the changefeed must cover all of them)
+- [ ] `SRC_SQL_CLIENT`: mysql command line for the upstream TiDB (with `-N -B`,
+      used by the automatic schema generator)
+- [ ] `LAKE_DATABASE` / `LAKE_WAREHOUSE` / `LOAD_SCHEDULE` (use `1 MINUTE` while testing)
+- [ ] Table schemas are NOT hand-written: `./setup.sh schema` generates `schema.d/<table>.env`
+- [ ] `SQL_CLIENT`: `export LAKESQL_DSN='lake://user:pass@host:443/default?warehouse=default'; lakesql`
+- [ ] `TIDB_PRINCIPAL_ROLE_ARN` / `TIDB_EXTERNAL_ID`:
+  - provided by TiDB after you create the Lake → paste them in
+  - not received → keep the placeholders and use the probe in Phase 2
+- [ ] (Optional) `SNAPSHOT_S3_URI` etc.: fill in when you need the full initialization
+      (one subdirectory per table: `<URI>/<table>/`)
+- [ ] `./setup.sh check`: everything `OK` (`WARN` on the `TIDB_*` values is acceptable
+      until they are filled); any `FAIL` must be fixed first
 
-## 阶段 2：探测 Lake 身份（无 Console 渠道时）
+## Phase 2: Probe the Lake identity (only when Step-0 values are missing)
 
 ```sh
 ./setup.sh probe
 ```
 
-- [ ] 自动生成 External ID 并写回 config.env
-- [ ] 在 Lake 建临时 probe 连接，`LIST @probe_stage` **预期失败**
-- [ ] 从 AccessDenied 报错中解析出 Lake caller
-      （`arn:aws:sts::<Lake账号>:assumed-role/<角色>/reqsign`）
-- [ ] 自动写回 `TIDB_PRINCIPAL_ROLE_ARN="arn:aws:iam::<Lake账号>:root"`
+- [ ] Self-generates an External ID and writes it back into config.env
+- [ ] Creates a temporary probe connection in the Lake; `LIST @probe_stage` is
+      **expected to fail**
+- [ ] Parses the Lake caller out of the AccessDenied error
+      (`arn:aws:sts::<lake-account>:assumed-role/<role>/reqsign`)
+- [ ] Writes back `TIDB_PRINCIPAL_ROLE_ARN="arn:aws:iam::<lake-account>:root"`
 
-## 阶段 3：创建跨账号 IAM 角色
+## Phase 3: Create the cross-account IAM role
 
 ```sh
 ./setup.sh iam
 ```
 
-- [ ] CloudFormation 建栈成功
-- [ ] 输出的 Role ARN 自动写回 `CROSS_ACCOUNT_ROLE_ARN`
+- [ ] CloudFormation stack deploys successfully
+- [ ] The output Role ARN is written back into `CROSS_ACCOUNT_ROLE_ARN`
 
-## 阶段 4：生成并应用 Lake 侧 SQL
+## Phase 4: Create the changefeed (TiDB side, before any data steps)
 
-```sh
-./setup.sh gen      # 生成 sql/01~99（开启快照时另生成 sql/init/<表>.sql）
-./setup.sh apply    # 建库 + 共享connection + 每表 stage/raw表/目标表/stream/双任务（任务挂起）
-./setup.sh snapshot # （可选）全量初始化：逐表执行 sql/init/<表>.sql
-                    # （建库 + 建表 + COPY INTO 客户导出的存量数据，可单表手工跑）
-                    # start 之前执行；未配置密钥时复用 role-based connection，需在 apply 之后
-./setup.sh start    # 先 RESUME merge 任务，再 RESUME load 任务
-```
+- [ ] Create the changefeed in the TiDB Cloud console (or `tiup cdc cli`):
+      sink pointing at `s3://<bucket>/<prefix>`, protocol **canal-json**,
+      covering every table in `SRC_TABLES`
+- [ ] Note: TiCDC **writing** to S3 is authorized separately — it has nothing to do
+      with the Lake's read role; configure it in the changefeed wizard
+- [ ] Confirm `cdc/metadata` appears in S3 (the changefeed liveness marker)
+- [ ] ⚠️ The changefeed is incremental-only; pre-existing rows are exported to S3
+      by the customer (Parquet recommended, one subdirectory per table:
+      `<SNAPSHOT_S3_URI>/<table>/`) and imported with `./setup.sh snapshot`
+      in Phase 5 — export only after the changefeed is running
 
-- [ ] 验证跨账号通道：`LIST @<stage>` 不报 AccessDenied（空结果正常）
-- [ ] `SHOW TASKS;` 每张表一对任务（load + merge）均为 Started
-
-## 阶段 5：TiDB 侧创建 changefeed
-
-- [ ] TiDB Cloud 控制台（或 `tiup cdc cli`）创建 changefeed：
-      sink 指向 `s3://<桶>/<前缀>`，协议 **canal-json**
-- [ ] 注意 TiCDC **写** S3 是独立授权，与 Lake 的读角色无关，需在 changefeed 向导中单独配置
-- [ ] 确认 S3 出现 `cdc/metadata`（changefeed 存活标志）
-- [ ] ⚠️ changefeed 只同步增量；存量数据由客户自行导出到 S3（推荐 Parquet，
-      每张表一个子目录：`<SNAPSHOT_S3_URI>/<表>/`），再配置 `SNAPSHOT_S3_URI` 等参数、
-      用 `./setup.sh snapshot` 导入（见阶段 4 的顺序要求）
-
-## 阶段 6：端到端验证
-
-- [ ] 上游执行测试 DML（覆盖三种事件）：
-      `INSERT` 两行 → `UPDATE` 其一 → `DELETE` 另一
-- [ ] 等 20~60 秒，确认 S3 出现 `CDC*.json` 数据文件
-- [ ] 不想等调度：`EXECUTE TASK <load任务名>;`（只能执行根任务，merge 会自动跟）
-- [ ] 检查 `raw_<表>` 事件条数与内容
-- [ ] 检查目标表（与源表同名）与上游最终状态一致
-- [ ] `TASK_HISTORY()` 中两任务均 SUCCEEDED
-
-## 日常运维
+## Phase 5: Generate and apply the Lake-side SQL
 
 ```sh
-./setup.sh status    # SHOW TASKS + 历史 + 行数 + 流积压
-./setup.sh stop      # 先停 load 再停 merge
-./setup.sh start     # 先启 merge 再启 load
+./setup.sh schema   # introspect the source tables into schema.d/<table>.env
+./setup.sh gen      # generate sql/01~99 (plus sql/init/<table>.sql when snapshot is on)
+./setup.sh apply    # database + shared connection + per-table stage/raw/target/stream/task pair (tasks suspended)
+./setup.sh snapshot # (optional) full initialization: runs sql/init/<table>.sql per table
+                    # (create db + table + COPY INTO the customer-exported dump; files can be run one at a time)
+                    # run BEFORE start; without access keys it reuses the role-based connection, so after apply
+./setup.sh start    # RESUME each merge task first, then its load task
 ```
 
-- 清理已消费的 raw 数据：`DELETE FROM raw_<表> WHERE ts < <时间戳>;`
-- 全部拆除：手动执行 `sql/99_teardown.sql`（破坏性，不自动跑）
+- [ ] Verify the cross-account channel: `LIST @<stage>` returns no AccessDenied
+      (an empty result is normal)
+- [ ] `SHOW TASKS;` shows one task pair (load + merge) per table, all Started
 
-## 增加要复制的表
+## Phase 6: End-to-end verification
 
-1. 在 config.env 的 `SRC_TABLES` 数组里追加表名（确认 changefeed 覆盖该表）
-2. `./setup.sh schema`（自动为每张表生成 `schema.d/<表>.env`）
+- [ ] Run test DML on the upstream (covering all three event types):
+      `INSERT` two rows → `UPDATE` one of them → `DELETE` the other
+- [ ] Wait 20–60 s and confirm `CDC*.json` data files appear in S3
+- [ ] Don't want to wait for the schedule? `EXECUTE TASK <load-task-name>;`
+      (only root tasks can be executed manually; the merge follows automatically)
+- [ ] Check the event count and contents in `raw_<table>`
+- [ ] Check the target table (same name as the source) matches the upstream final state
+- [ ] Both tasks show SUCCEEDED in `TASK_HISTORY()`
+
+## Daily operations
+
+```sh
+./setup.sh status    # SHOW TASKS + history + row counts + stream backlog
+./setup.sh stop      # stop load first, then merge
+./setup.sh start     # start merge first, then load
+```
+
+- Clean up consumed raw data: `DELETE FROM raw_<table> WHERE ts < <timestamp>;`
+- Full teardown: run `sql/99_teardown.sql` manually (destructive, never automated)
+
+## Adding a table
+
+1. Append the table name to the `SRC_TABLES` array in config.env
+   (confirm the changefeed covers it)
+2. `./setup.sh schema` (regenerates `schema.d/<table>.env` for every table)
 3. `./setup.sh gen && ./setup.sh apply && ./setup.sh start`
-   （IAM 角色和 connection 可复用，不用重跑 probe/iam；
-   已在跑的表由 `IF NOT EXISTS` 保护，不受影响）
+   (the IAM role and connection are reused — no need to rerun probe/iam;
+   already-running tables are protected by `IF NOT EXISTS`)
 
-## 踩过的坑（脚本已内置修复，供排查参考）
+## Pitfalls we hit (already fixed in the scripts; kept for troubleshooting)
 
-| 症状 | 根因 | 修复 |
+| Symptom | Root cause | Fix |
 | --- | --- | --- |
-| COPY 报 `Invalid NDJSON row ... meta/schema_*.json` | `PATTERN='.*\.json'` 误吞 TiCDC 的元数据文件 | `PATTERN='.*/CDC[0-9]+\.json'` |
-| merge 任务从不执行、流表 Unknown table | `CREATE STREAM` 没带库名，建到了会话默认库 | stream 名加 `<库名>.` 前缀 |
-| 去重选错版本（UPDATE/DELETE 被 INSERT 覆盖） | 同批 flush 的事件 `ts` 相同，排序随机 | `ORDER BY es DESC, ts DESC` |
-| `EXECUTE TASK` 报 not a root task | 只能手动执行根任务 | 执行 load，merge 自动跟 |
-| 建 merge 任务报 AFTER 依赖错误 | 父任务必须先 SUSPEND | 先挂起 load 再建/删依赖任务 |
+| COPY fails with `Invalid NDJSON row ... meta/schema_*.json` | `PATTERN='.*\.json'` also swallows TiCDC's metadata files | `PATTERN='.*/CDC[0-9]+\.json'` |
+| Merge task never fires, stream reports Unknown table | `CREATE STREAM` without a database prefix landed in the session database | Prefix the stream name with `<database>.` |
+| Dedup picks the wrong version (UPDATE/DELETE overwritten by INSERT) | Events in one flush batch share the same `ts`, so ordering was random | `ORDER BY es DESC, ts DESC` |
+| `EXECUTE TASK` fails with "not a root task" | Only root tasks can be executed manually | Execute the load task; the merge follows |
+| Creating the merge task fails on the AFTER dependency | The parent task must be SUSPENDED first | Suspend the load task before creating/dropping dependents |

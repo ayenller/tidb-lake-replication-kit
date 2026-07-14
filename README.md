@@ -77,7 +77,7 @@ MySQL client that can reach the upstream TiDB — full list in
 | `sql/` | Generated SQL (setup, start, stop, status, teardown) |
 | `sql/init/<table>.sql` | Per-table full initialization: create database + target table + `COPY INTO` the dump |
 | `MANUAL.md` | Full English user manual |
-| `CHECKLIST.md` | Chinese step-by-step ops checklist |
+| `CHECKLIST.md` | Phase-by-phase ops checklist with verification boxes |
 | `QUICKSTART.md` | One-page condensed flow (step / why / command / expected) |
 | `.claude/skills/tidblake-guide/` | Claude Code skill: guided step-by-step manual walkthrough (`/tidblake-guide`) |
 
